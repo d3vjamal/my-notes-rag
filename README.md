@@ -28,7 +28,7 @@ PINECONE_API_KEY=your-api-key
 PINECONE_INDEX=your-index-name
 S3_DOCUMENT_BUCKET=your-private-document-bucket
 LOG_LEVEL=INFO
-MAX_UPLOAD_BYTES=5242880
+MAX_UPLOAD_BYTES=4000000
 ```
 
 Do not commit `.env`; it is already ignored by Git.
@@ -91,3 +91,47 @@ Errors use one consistent JSON structure and do not expose internal exception de
 ```
 
 Detailed exceptions are written to application logs for diagnosis. Uploaded files are size-limited, sanitized, written to secure temporary paths, and removed after every request.
+
+## Deploy with CloudFormation
+
+[`cloudformation.yaml`](cloudformation.yaml) creates the private document
+bucket, least-privilege Lambda role, Lambda function, CloudWatch log group, and
+API Gateway HTTP API. The Lambda ZIP must already exist in a deployment-artifact
+bucket because CloudFormation reads function code from S3.
+
+Build a Linux ARM64-compatible deployment ZIP from the project root:
+
+```bash
+rm -rf build lambda.zip
+uv export --frozen --no-dev --no-emit-project -o /tmp/my-notes-rag-requirements.txt
+python -m pip install \
+  --platform manylinux2014_aarch64 \
+  --implementation cp \
+  --python-version 3.12 \
+  --only-binary=:all: \
+  --target build \
+  -r /tmp/my-notes-rag-requirements.txt
+cp ingest.py query.py server.py storage.py lambda_handler.py build/
+(cd build && zip -qr ../lambda.zip .)
+```
+
+Upload the artifact and deploy the stack:
+
+```bash
+aws s3 cp lambda.zip s3://YOUR-ARTIFACT-BUCKET/my-notes-rag/lambda.zip
+
+aws cloudformation deploy \
+  --template-file cloudformation.yaml \
+  --stack-name my-notes-rag \
+  --capabilities CAPABILITY_IAM \
+  --parameter-overrides \
+    DeploymentPackageBucket=YOUR-ARTIFACT-BUCKET \
+    DeploymentPackageKey=my-notes-rag/lambda.zip \
+    PineconeApiKey=YOUR_PINECONE_API_KEY \
+    PineconeIndex=YOUR_PINECONE_INDEX
+```
+
+The artifact bucket is intentionally separate from the document bucket: it
+must exist before stack creation, while CloudFormation creates and protects the
+document bucket. The stack retains uploaded documents and logs when the stack
+is deleted.
