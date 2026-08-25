@@ -1,0 +1,204 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: My Notes RAG Lambda API, private document bucket, and IAM permissions.
+
+Parameters:
+  DeploymentPackageBucket:
+    Type: String
+    Description: Existing S3 bucket containing the packaged Lambda ZIP file.
+  DeploymentPackageKey:
+    Type: String
+    Description: S3 key of the packaged Lambda ZIP file.
+  DeploymentPackageVersion:
+    Type: String
+    Default: ""
+    Description: Optional S3 object version for immutable Lambda deployments.
+  DocumentBucketName:
+    Type: String
+    Default: "own-rag-app"
+    Description: Existing private S3 bucket used for uploaded documents.
+  PineconeApiKey:
+    Type: String
+    NoEcho: true
+    Description: Pinecone API key used by the Lambda function.
+  PineconeIndex:
+    Type: String
+    Description: Existing Pinecone index name.
+    Default: "my-own-rag-db"
+  BedrockEmbeddingModelId:
+    Type: String
+    Default: amazon.titan-embed-text-v2:0
+  BedrockChatModelId:
+    Type: String
+    Default: apac.amazon.nova-lite-v1:0
+    Description: Bedrock inference profile ID or ARN used for chat requests.
+  MaximumUploadBytes:
+    Type: Number
+    Default: 4000000
+    MinValue: 1
+    MaxValue: 4000000
+    Description: Kept below Lambda's synchronous request limit after base64 encoding.
+  LogRetentionDays:
+    Type: Number
+    Default: 14
+    AllowedValues: [1, 3, 5, 7, 14, 30, 60, 90, 120, 150, 180, 365]
+
+Conditions:
+  HasPackageVersion: !Not [!Equals [!Ref DeploymentPackageVersion, ""]]
+
+Resources:
+  LambdaExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: MyNotesRagRuntime
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: WriteApplicationLogs
+                Effect: Allow
+                Action:
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource: !Sub "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/${AWS::StackName}-api:log-stream:*"
+              - Sid: UploadValidatedDocuments
+                Effect: Allow
+                Action: s3:PutObject
+                Resource: !Sub "arn:${AWS::Partition}:s3:::${DocumentBucketName}/uploads/*"
+              - Sid: InvokeBedrockModels
+                Effect: Allow
+                Action:
+                  - bedrock:InvokeModel
+                  - bedrock:InvokeModelWithResponseStream
+                Resource:
+                  - Fn::Sub: "arn:${AWS::Partition}:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/*"
+                  - Fn::Sub: "arn:${AWS::Partition}:bedrock:*::foundation-model/*"
+              - Sid: PublishXRayTraces
+                Effect: Allow
+                Action:
+                  - xray:PutTraceSegments
+                  - xray:PutTelemetryRecords
+                Resource: "*"
+
+  ApplicationFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub "${AWS::StackName}-api"
+      Description: Ingests UTF-8 text notes and answers grounded questions.
+      Runtime: python3.12
+      Architectures: [arm64]
+      PackageType: Zip
+      Handler: lambda_handler.handler
+      Role: !GetAtt LambdaExecutionRole.Arn
+      Code:
+        S3Bucket: !Ref DeploymentPackageBucket
+        S3Key: !Ref DeploymentPackageKey
+        S3ObjectVersion: !If
+          - HasPackageVersion
+          - !Ref DeploymentPackageVersion
+          - !Ref AWS::NoValue
+      MemorySize: 1536
+      Timeout: 120
+      EphemeralStorage:
+        Size: 512
+      Environment:
+        Variables:
+          S3_DOCUMENT_BUCKET: !Ref DocumentBucketName
+          PINECONE_API_KEY: !Ref PineconeApiKey
+          PINECONE_INDEX: !Ref PineconeIndex
+          AWS_BEDROCK_EMBEDDING_MODEL_ID: !Ref BedrockEmbeddingModelId
+          AWS_BEDROCK_CHAT_MODEL_ID: !Ref BedrockChatModelId
+          MAX_UPLOAD_BYTES: !Ref MaximumUploadBytes
+          LOG_LEVEL: INFO
+      LoggingConfig:
+        LogFormat: JSON
+        ApplicationLogLevel: INFO
+        SystemLogLevel: WARN
+        LogGroup: !Ref ApplicationLogGroup
+      TracingConfig:
+        Mode: Active
+
+  ApplicationLogGroup:
+    Type: AWS::Logs::LogGroup
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${AWS::StackName}-api"
+      RetentionInDays: !Ref LogRetentionDays
+
+  HttpApi:
+    Type: AWS::ApiGatewayV2::Api
+    Properties:
+      Name: !Sub "${AWS::StackName}-http-api"
+      ProtocolType: HTTP
+
+  LambdaIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref HttpApi
+      IntegrationType: AWS_PROXY
+      IntegrationMethod: POST
+      IntegrationUri: !GetAtt ApplicationFunction.Arn
+      PayloadFormatVersion: "2.0"
+      TimeoutInMillis: 30000
+
+  HealthRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: GET /health
+      Target: !Sub "integrations/${LambdaIntegration}"
+
+  AskRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: POST /ask
+      Target: !Sub "integrations/${LambdaIntegration}"
+
+  IngestRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: POST /ingest
+      Target: !Sub "integrations/${LambdaIntegration}"
+
+  DefaultStage:
+    Type: AWS::ApiGatewayV2::Stage
+    Properties:
+      ApiId: !Ref HttpApi
+      StageName: $default
+      AutoDeploy: true
+      DefaultRouteSettings:
+        ThrottlingBurstLimit: 20
+        ThrottlingRateLimit: 10
+
+  ApiGatewayInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref ApplicationFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${HttpApi}/*"
+
+Outputs:
+  ApiUrl:
+    Description: Base URL of the HTTP API.
+    Value: !GetAtt HttpApi.ApiEndpoint
+  LambdaFunctionName:
+    Value: !Ref ApplicationFunction
+  LambdaFunctionArn:
+    Value: !GetAtt ApplicationFunction.Arn
+  LambdaExecutionRoleArn:
+    Description: IAM execution role assumed by the Lambda function.
+    Value: !GetAtt LambdaExecutionRole.Arn
+  DocumentBucketName:
+    Value: !Ref DocumentBucketName
+  DocumentUploadPrefix:
+    Value: !Sub "s3://${DocumentBucketName}/uploads/"

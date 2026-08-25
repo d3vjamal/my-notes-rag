@@ -85,6 +85,8 @@ celerybeat.pid
 
 # Environments
 .env
+.env.*
+!.env.example
 .envrc
 .venv
 env/
@@ -127,3 +129,12 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Editors and operating-system files
+.DS_Store
+.vscode/
+.idea/
+
+# Local AWS Lambda build artifacts
+.lambda-build/
+*-lambda.zip

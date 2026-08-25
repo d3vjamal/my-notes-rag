@@ -27,6 +27,16 @@ Question: {question}
 """)
 
 
+def _chat_model_id() -> str:
+    """Return an inference-profile ID for Nova's on-demand inference."""
+    configured_model = os.getenv(
+        "AWS_BEDROCK_CHAT_MODEL_ID", "amazon.nova-lite-v1:0"
+    )
+    if not configured_model.startswith("amazon.nova-"):
+        return configured_model
+    return f"apac.{configured_model}"
+
+
 def _format_documents(documents) -> str:
     return "\n\n".join(document.page_content for document in documents)
 
@@ -38,7 +48,7 @@ def ask(question: str) -> str:
                          "Question must be a non-empty string")
 
     load_dotenv()
-    region_name = os.getenv("AWS_DEFAULT_REGION", "us-east-1")
+    region_name = "ap-south-1"
     index_name = os.getenv("PINECONE_INDEX")
     if not index_name:
         logger.error("PINECONE_INDEX is not configured")
@@ -47,10 +57,7 @@ def ask(question: str) -> str:
 
     try:
         embedding = BedrockEmbeddings(
-            model_id=os.getenv(
-                "AWS_BEDROCK_EMBEDDING_MODEL_ID",
-                "amazon.titan-embed-text-v2:0",
-            ),
+            model_id="amazon.titan-embed-text-v2:0",
             dimensions=512,
             normalize=True,
             region_name=region_name,
@@ -69,9 +76,7 @@ def ask(question: str) -> str:
             )
 
         llm = ChatBedrockConverse(
-            model_id=os.getenv(
-                "AWS_BEDROCK_CHAT_MODEL_ID", "amazon.nova-lite-v1:0"
-            ),
+            model_id=_chat_model_id(),
             region_name=region_name,
             temperature=0.2,
             max_tokens=512,
