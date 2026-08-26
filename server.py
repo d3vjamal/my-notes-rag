@@ -53,7 +53,8 @@ def query_rag():
         answer = ask(question.strip())
         return jsonify({"status": "success", "question": question.strip(), "answer": answer})
     except QueryError as exc:
-        status = 503 if exc.code in {"SERVICE_NOT_CONFIGURED", "QUERY_FAILED"} else 404
+        status = 503 if exc.code in {
+            "SERVICE_NOT_CONFIGURED", "QUERY_FAILED"} else 404
         return error_response(exc.code, str(exc), status)
 
 

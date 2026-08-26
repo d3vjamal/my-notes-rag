@@ -38,13 +38,10 @@ def ingest_document(
         document_source = source or str(path)
         logger.info("Starting document ingestion", extra={"source": document_source})
         embedding = BedrockEmbeddings(
-            model_id=os.getenv(
-                "AWS_BEDROCK_EMBEDDING_MODEL_ID",
-                "amazon.titan-embed-text-v2:0",
-            ),
+            model_id="amazon.titan-embed-text-v2:0",
             dimensions=512,
             normalize=True,
-            region_name=os.getenv("AWS_DEFAULT_REGION", "us-east-1"),
+            region_name="ap-south-1",
         )
         documents = [
             Document(
